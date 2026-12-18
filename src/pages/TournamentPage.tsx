@@ -26,6 +26,12 @@ function TournamentView({ id }: { id: string }) {
   const [players, setPlayers] = useState<Player[]>([])
   const [matches, setMatches] = useState<Match[]>([])
   const [member, setMember] = useState(false)
+  const pinKey = `score-pin:${id}`
+  const [pin, setPin] = useState<string | null>(() => localStorage.getItem(pinKey))
+  const forgetPin = useCallback(() => {
+    localStorage.removeItem(pinKey)
+    setPin(null)
+  }, [pinKey])
   const [tab, setTab] = useState<Tab | null>(null)
   const [error, setError] = useState<string | null>(null)
 
@@ -80,6 +86,9 @@ function TournamentView({ id }: { id: string }) {
 
   const owner = uid === t.owner_id
   const canEdit = member
+  // Members save directly. Everyone else can save scores with the tournament's PIN.
+  const usePin = !member && pin !== null
+  const canScore = member || usePin
   const defaultTab: Tab = t.stage === 'setup' ? 'players' : t.stage === 'knockout' ? 'knockout' : 'table'
   const active = tab ?? defaultTab
 
@@ -94,9 +103,16 @@ function TournamentView({ id }: { id: string }) {
   }
 
   const saveScore = async (m: Match, score: api.Score) => {
-    await api.saveScore(m.id, score)
-    if (m.stage === 'knockout') await api.advanceKnockout(t.id)
-    await load()
+    try {
+      if (usePin) await api.pinSaveScore(m.id, pin!, score)
+      else await api.saveScore(m.id, score)
+      if (m.stage === 'knockout') await api.advanceKnockout(t.id, usePin ? pin! : undefined)
+    } catch (e) {
+      if (e instanceof api.PinError && e.pinRejected) forgetPin()
+      throw e
+    } finally {
+      await load()
+    }
   }
 
   const koChampion = champion(knockout)
@@ -134,13 +150,16 @@ function TournamentView({ id }: { id: string }) {
         </div>
       )}
 
-      {!member && session && (
-        <p className="notice small">You are viewing this tournament. Ask the organiser for the invite link to enter results.</p>
-      )}
-      {!session && (
-        <p className="notice small">
-          View only. <Link to={`/login?next=/t/${t.id}`}>Log in</Link> to enter results.
-        </p>
+      {!member && t.stage !== 'setup' && t.stage !== 'finished' && (
+        <PinBar
+          tournamentId={t.id}
+          unlocked={usePin}
+          onUnlock={(p) => {
+            localStorage.setItem(pinKey, p)
+            setPin(p)
+          }}
+          onLock={forgetPin}
+        />
       )}
 
       <nav className="tabs">
@@ -166,14 +185,15 @@ function TournamentView({ id }: { id: string }) {
           players={players}
           league={league}
           names={names}
-          canEdit={canEdit && t.stage === 'league'}
+          canScore={canScore && t.stage === 'league'}
+          canManage={canEdit && t.stage === 'league'}
           onSave={saveScore}
           run={run}
         />
       )}
 
       {active === 'knockout' && (
-        <Bracket matches={knockout} names={names} canEdit={canEdit && t.stage === 'knockout'} onSave={saveScore} />
+        <Bracket matches={knockout} names={names} canEdit={canScore && t.stage === 'knockout'} onSave={saveScore} />
       )}
 
       {active === 'knockout' && owner && t.stage === 'knockout' && koChampion && (
@@ -189,6 +209,82 @@ function TournamentView({ id }: { id: string }) {
 
       {active === 'settings' && owner && <Settings tournament={t} hasKnockout={knockout.length > 0} run={run} />}
     </section>
+  )
+}
+
+/* ---------- Score PIN for people without an account ---------- */
+
+function PinBar({
+  tournamentId,
+  unlocked,
+  onUnlock,
+  onLock,
+}: {
+  tournamentId: string
+  unlocked: boolean
+  onUnlock: (pin: string) => void
+  onLock: () => void
+}) {
+  const [open, setOpen] = useState(false)
+  const [value, setValue] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  if (unlocked) {
+    return (
+      <div className="notice small row between">
+        <span>Score entry is unlocked on this device.</span>
+        <button className="ghost small" onClick={onLock}>
+          Lock
+        </button>
+      </div>
+    )
+  }
+
+  if (!open) {
+    return (
+      <div className="notice small row between">
+        <span className="muted">View only.</span>
+        <button className="ghost small" onClick={() => setOpen(true)}>
+          Enter scores with PIN
+        </button>
+      </div>
+    )
+  }
+
+  return (
+    <form
+      className="notice small row wrap"
+      onSubmit={async (e) => {
+        e.preventDefault()
+        setBusy(true)
+        setError(null)
+        try {
+          await api.unlockScores(tournamentId, value.trim())
+          onUnlock(value.trim())
+        } catch (err) {
+          setError((err as Error).message)
+        } finally {
+          setBusy(false)
+        }
+      }}
+    >
+      <input
+        className="pin-input"
+        aria-label="Score PIN"
+        autoComplete="off"
+        inputMode="numeric"
+        placeholder="PIN"
+        value={value}
+        autoFocus
+        onChange={(e) => setValue(e.target.value)}
+      />
+      <button disabled={busy || value.trim().length < 4}>{busy ? 'Checking…' : 'Unlock'}</button>
+      <button type="button" className="ghost" onClick={() => setOpen(false)}>
+        Cancel
+      </button>
+      {error && <span className="error">{error}</span>}
+    </form>
   )
 }
 
@@ -280,7 +376,8 @@ function LeagueMatches({
   players,
   league,
   names,
-  canEdit,
+  canScore,
+  canManage,
   onSave,
   run,
 }: {
@@ -288,7 +385,8 @@ function LeagueMatches({
   players: Player[]
   league: Match[]
   names: Map<string, string>
-  canEdit: boolean
+  canScore: boolean
+  canManage: boolean
   onSave: (m: Match, s: api.Score) => Promise<void>
   run: (fn: () => Promise<void>) => Promise<void>
 }) {
@@ -322,14 +420,14 @@ function LeagueMatches({
           <div key={round} className="round">
             <h3>Round {round}</h3>
             {ms.map((m) => (
-              <MatchCard key={m.id} match={m} names={names} editable={canEdit} onSave={onSave} />
+              <MatchCard key={m.id} match={m} names={names} editable={canScore} onSave={onSave} />
             ))}
             {rest.length > 0 && <p className="muted small">Resting: {rest.join(', ')}</p>}
           </div>
         )
       })}
 
-      {rotating && canEdit && (
+      {rotating && canManage && (
         <div className="row">
           <button
             disabled={players.length < 4}
@@ -500,6 +598,8 @@ function Settings({
 }) {
   const navigate = useNavigate()
   const [code, setCode] = useState<string | null>(null)
+  const [savedPin, setSavedPin] = useState<string | null>(null)
+  const [pinDraft, setPinDraft] = useState('')
   const [copied, setCopied] = useState(false)
   const [format, setFormat] = useState<Format>(t.format)
   const [legs, setLegs] = useState(t.legs)
@@ -508,8 +608,19 @@ function Settings({
   const [loss, setLoss] = useState(t.points_loss)
 
   useEffect(() => {
-    api.inviteCode(t.id).then(setCode)
+    api.loadInvite(t.id).then((invite) => {
+      setCode(invite?.code ?? null)
+      setSavedPin(invite?.score_pin ?? null)
+      setPinDraft(invite?.score_pin ?? '')
+    })
   }, [t.id])
+
+  const savePin = (value: string | null) =>
+    run(async () => {
+      await api.setScorePin(t.id, value)
+      setSavedPin(value)
+      setPinDraft(value ?? '')
+    })
 
   const link = code ? `${window.location.origin}${window.location.pathname}#/join/${t.id}/${code}` : ''
   const viewLink = `${window.location.origin}${window.location.pathname}#/t/${t.id}`
@@ -533,6 +644,36 @@ function Settings({
         <p className="small muted">
           View-only link (no login needed): <a href={viewLink}>{viewLink}</a>
         </p>
+      </div>
+
+      <div className="card stack">
+        <h3 className="tight">Score PIN</h3>
+        <p className="small muted">
+          Anyone with this PIN can enter scores from the tournament link, with no account. They cannot add players,
+          create rounds or change the tournament. {savedPin ? 'PIN entry is on.' : 'PIN entry is off.'}
+        </p>
+        <div className="row">
+          <input
+            aria-label="Score PIN"
+            autoComplete="off"
+            maxLength={20}
+            placeholder="4–20 characters"
+            value={pinDraft}
+            onChange={(e) => setPinDraft(e.target.value)}
+          />
+          <button
+            disabled={pinDraft.trim().length < 4 || pinDraft.trim() === savedPin}
+            onClick={() => savePin(pinDraft.trim())}
+          >
+            {savedPin ? 'Change PIN' : 'Set PIN'}
+          </button>
+          {savedPin && (
+            <button className="ghost" onClick={() => savePin(null)}>
+              Turn off
+            </button>
+          )}
+        </div>
+        <p className="small muted">Changing the PIN or turning it off locks every device that used the old PIN.</p>
       </div>
 
       <div className="card stack">

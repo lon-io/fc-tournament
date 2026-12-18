@@ -12,12 +12,13 @@ A league and knockout app for FC game nights. Static frontend on GitHub Pages, S
   - 2v2 knockout: balanced fixed teams (1st + last qualifier, 2nd + second-last, …).
   - A knockout draw needs a penalty score. Winners advance to the next round on their own.
 - **Sharing:** anyone with the tournament link can view it live, with no login. People who open the invite link and log in can add players and enter results. Only the owner can change rules, end the league or delete the tournament.
+- **Score PIN:** the owner can set a PIN in **Settings**. Anyone with the tournament link and the PIN can enter scores with no account. PIN users cannot add players, create rounds or change the tournament. 10 wrong PINs in 10 minutes lock PIN entry for 10 minutes. Changing or turning off the PIN locks every device that used the old one.
 - You can switch between 1v1 and 2v2 in **Settings** until the league starts.
 
 ## Set up Supabase (once)
 
 1. Create a free project at [supabase.com](https://supabase.com).
-2. Open **SQL Editor**, paste [`supabase/migrations/0001_init.sql`](supabase/migrations/0001_init.sql), and run it.
+2. Open **SQL Editor** and run each file in [`supabase/migrations`](supabase/migrations) in order (`0001_…`, then `0002_…`). Run only the files you have not run before.
 3. **Authentication → URL Configuration:** set **Site URL** to your Pages URL, e.g. `https://<user>.github.io/<repo>/`. Add `http://localhost:5173/` to **Redirect URLs** for local work.
 4. Optional, for a friends-only app: **Authentication → Providers → Email → Confirm email** off, so sign-up logs people in at once. Supabase's built-in email sender is rate-limited.
 5. **Project Settings → API:** copy the **Project URL** and the **anon public** key.
@@ -29,6 +30,7 @@ cp .env.example .env.local   # then paste the URL and anon key
 npm install
 npm run dev                  # http://localhost:5173
 npm test                     # fixture, table and knockout logic
+npm run check:access         # database access rules; local Supabase only, Node 22+
 ```
 
 To work with no cloud project, run a local Supabase in Docker. It applies the migration for you:

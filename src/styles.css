@@ -163,3 +163,5 @@ table.league { width: 100%; border-collapse: collapse; font-variant-numeric: tab
   .match .edit { grid-column: 1 / -1; justify-self: end; }
   .bracket .match:not(.editing) .edit { grid-column: auto; }
 }
+.pin-input { width: 8rem; }
+.notice.row { margin: 0.75rem 0; }

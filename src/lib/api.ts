@@ -57,11 +57,54 @@ export async function isMember(tournamentId: string, userId: string): Promise<bo
   return (rows ?? []).length > 0
 }
 
-export async function inviteCode(tournamentId: string): Promise<string | null> {
-  const row = check(
-    await supabase.from('tournament_invites').select('code').eq('tournament_id', tournamentId).maybeSingle(),
-  ) as { code: string } | null
-  return row?.code ?? null
+export async function loadInvite(tournamentId: string): Promise<{ code: string; score_pin: string | null } | null> {
+  return check(
+    await supabase.from('tournament_invites').select('code, score_pin').eq('tournament_id', tournamentId).maybeSingle(),
+  ) as { code: string; score_pin: string | null } | null
+}
+
+export async function setScorePin(tournamentId: string, pin: string | null) {
+  check(await supabase.from('tournament_invites').update({ score_pin: pin }).eq('tournament_id', tournamentId))
+}
+
+const pinMessages: Record<string, string> = {
+  bad_pin: 'Wrong PIN.',
+  locked: 'Too many wrong PINs. Try again in 10 minutes.',
+  no_pin: 'The organiser has turned off PIN score entry.',
+  closed: 'This stage is closed for results.',
+  invalid: 'That score is not valid.',
+  needs_pens: 'A knockout draw needs a penalty winner.',
+  not_found: 'This match no longer exists.',
+}
+
+/** Thrown when a PIN call fails. `pinRejected` means the saved PIN should be forgotten. */
+export class PinError extends Error {
+  constructor(public status: string) {
+    super(pinMessages[status] ?? `Could not save (${status}).`)
+  }
+  get pinRejected() {
+    return this.status === 'bad_pin' || this.status === 'no_pin'
+  }
+}
+
+async function pinCall(fn: string, args: Record<string, unknown>) {
+  const status = check(await supabase.rpc(fn, args)) as string
+  if (status !== 'ok') throw new PinError(status)
+}
+
+export async function unlockScores(tournamentId: string, pin: string) {
+  await pinCall('unlock_scores', { t: tournamentId, pin })
+}
+
+export async function pinSaveScore(matchId: string, pin: string, score: Score) {
+  await pinCall('pin_save_score', {
+    match_id: matchId,
+    pin,
+    new_home: score.home_score,
+    new_away: score.away_score,
+    new_home_pens: score.home_pens,
+    new_away_pens: score.away_pens,
+  })
 }
 
 export async function joinTournament(tournamentId: string, code: string): Promise<boolean> {
@@ -116,17 +159,34 @@ const sameSide = (a: string[], b: string[]) => a.length === b.length && a.every(
  * A later match that already has a score is left alone.
  * The unique (tournament, stage, round, slot) key stops two people creating the same match.
  */
-export async function advanceKnockout(tournamentId: string) {
+export async function advanceKnockout(tournamentId: string, pin?: string) {
   const { matches } = await loadTournament(tournamentId)
   const ko = matches.filter((m) => m.stage === 'knockout')
   const maxRound = Math.max(0, ...ko.map((m) => m.round))
 
+  // A newly created round can itself be complete only after more results, so one pass per round is enough.
   for (let round = 1; round <= maxRound; round++) {
     const fixtures = nextRound(ko.filter((m) => m.round === round))
     if (!fixtures) continue
     for (const f of fixtures) {
       const existing = ko.find((m) => m.round === f.round && m.slot === f.slot)
-      if (!existing) {
+      const differs =
+        !existing ||
+        (existing.home_score === null &&
+          (!sameSide(existing.home_ids, f.home_ids) || !sameSide(existing.away_ids, f.away_ids)))
+      if (pin) {
+        // No account: the database checks the PIN and only fills unplayed matches.
+        if (differs) {
+          await pinCall('pin_set_knockout_match', {
+            t: tournamentId,
+            pin,
+            match_round: f.round,
+            match_slot: f.slot,
+            home: f.home_ids,
+            away: f.away_ids,
+          })
+        }
+      } else if (!existing) {
         const res = await supabase
           .from('matches')
           .upsert({ ...f, tournament_id: tournamentId }, { onConflict: 'tournament_id,stage,round,slot', ignoreDuplicates: true })
