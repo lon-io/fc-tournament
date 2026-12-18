@@ -157,6 +157,10 @@ create policy "members enter results" on public.matches
 create policy "members remove matches" on public.matches
   for delete to authenticated using (public.is_member(tournament_id));
 
+-- Explicit grants, so this works when "Grant API access to new tables automatically" is off.
+grant usage on schema public to anon, authenticated;
+grant execute on function public.is_member(uuid) to anon, authenticated;
+grant execute on function public.join_tournament(uuid, text) to authenticated;
 grant select on public.tournaments, public.players, public.matches to anon, authenticated;
 grant insert, update, delete on public.tournaments, public.players, public.matches to authenticated;
 grant select on public.tournament_invites to authenticated;
