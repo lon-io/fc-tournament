@@ -7,6 +7,6 @@ export const configured = Boolean(url && key)
 
 // PKCE puts the email-confirmation code in the query string, not in the #hash,
 // so it does not clash with the hash router that GitHub Pages needs.
-export const supabase = createClient(url ?? 'http://localhost:54321', key ?? 'not-configured', {
+export const supabase = createClient(url || 'http://localhost:54321', key || 'not-configured', {
   auth: { flowType: 'pkce' },
 })
